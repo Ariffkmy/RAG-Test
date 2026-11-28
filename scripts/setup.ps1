@@ -5,10 +5,9 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\pip.exe install -r requirements.txt
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-if (Get-Command ollama -ErrorAction SilentlyContinue) {
-    ollama pull llama3.1:8b
-    ollama pull nomic-embed-text
-} else {
-    Write-Host "Ollama not found - install it from https://ollama.com/download and re-run this script."
-}
-Write-Host "Done. Put your docs in .\knowledge, then: .\.venv\Scripts\activate; python -m mxrag ingest; streamlit run app.py"
+Write-Host "`nChecking setup (downloads the ~70 MB embedding model once)..."
+.\.venv\Scripts\python.exe -m mxrag doctor
+Write-Host ""
+.\.venv\Scripts\python.exe -m mxrag mcp-config
+Write-Host "`nNext: put your Mendix docs / .mpr in .\knowledge, run '.\.venv\Scripts\python -m mxrag ingest',"
+Write-Host "then '.\.venv\Scripts\python -m mxrag mcp-config --install' and restart the Claude desktop app."

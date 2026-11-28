@@ -45,6 +45,24 @@ class OllamaEmbedder:
         return self._embed([self.query_prefix + text])[0]
 
 
+class FastEmbedEmbedder:
+    """Local ONNX embeddings via fastembed (no GPU, no server). The model (~70 MB for
+    bge-small) is downloaded once into data/models and then works offline."""
+
+    def __init__(self, settings):
+        from fastembed import TextEmbedding
+
+        settings.models_dir.mkdir(parents=True, exist_ok=True)
+        self.model = TextEmbedding(model_name=settings.fastembed_model, cache_dir=str(settings.models_dir))
+        self.batch = max(1, settings.embed_batch_size)
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [v.tolist() for v in self.model.passage_embed(texts, batch_size=self.batch)]
+
+    def embed_query(self, text: str) -> list[float]:
+        return next(iter(self.model.query_embed(text))).tolist()
+
+
 class HashEmbedder:
     """Dependency-free bag-of-words hashing embedder. Only for tests / smoke checks –
     it has no semantic understanding."""
@@ -68,6 +86,16 @@ class HashEmbedder:
 
 
 def make_embedder(settings) -> Embedder:
-    if settings.embed_model == "hash":
+    if settings.embed_backend == "hash" or settings.embed_model == "hash":
         return HashEmbedder()
-    return OllamaEmbedder(settings)
+    if settings.embed_backend == "ollama":
+        return OllamaEmbedder(settings)
+    return FastEmbedEmbedder(settings)
+
+
+def embedder_label(settings) -> str:
+    if settings.embed_backend == "ollama":
+        return f"ollama:{settings.embed_model}"
+    if settings.embed_backend == "hash":
+        return "hash (test only)"
+    return f"fastembed:{settings.fastembed_model}"

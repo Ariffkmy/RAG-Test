@@ -134,6 +134,11 @@ class HybridStore:
     def warmup(self) -> None:
         self._ensure_bm25()
 
+    def records(self) -> list[tuple[str, str, dict]]:
+        """All indexed chunks as (id, text, metadata) – served from the in-memory cache."""
+        self._ensure_bm25()
+        return list(zip(self._bm25_ids, self._bm25_docs, self._bm25_meta))
+
     def _vector_search(self, query: str, n: int, module: str | None) -> list[tuple[str, str, dict]]:
         if self.count() == 0:
             return []

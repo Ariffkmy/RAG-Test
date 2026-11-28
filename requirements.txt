@@ -1,10 +1,16 @@
+# Core: local index + MCP server for the Claude desktop app / Claude Code
 chromadb>=1.0,<2
 rank-bm25>=0.2.2
-requests>=2.31
+fastembed>=0.5          # local ONNX embeddings (CPU), no Ollama needed
+mcp>=1.10               # works with both mcp 1.x and 2.x
 pyyaml>=6.0
 python-dotenv>=1.0
 pypdf>=4.0
 python-docx>=1.1
-pymongo>=4.6        # only its `bson` module is used, to read Mendix .mpr files
+pymongo>=4.6            # only its `bson` module is used, to read Mendix .mpr files
+requests>=2.31
+
+# Optional: offline chat UI with a local Ollama model (streamlit run app.py / python -m mxrag chat)
 streamlit>=1.40
+
 pytest>=8.0

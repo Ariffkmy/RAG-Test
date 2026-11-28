@@ -23,7 +23,7 @@ def env(tmp_path):
     kdir = tmp_path / "knowledge"
     shutil.copytree(EXAMPLES, kdir)
     s = load_settings(knowledge_dir=kdir, data_dir=tmp_path / "data")
-    s.embed_model = "hash"
+    s.embed_backend = "hash"
     store = HybridStore(s, HashEmbedder())
     return s, store
 
@@ -187,8 +187,31 @@ def test_ingest_mpr(tmp_path):
     kdir.mkdir()
     _make_mpr(kdir / "App.mpr")
     s = load_settings(knowledge_dir=kdir, data_dir=tmp_path / "data")
+    s.embed_backend = "hash"
     store = HybridStore(s, HashEmbedder())
     st = ingest(s, store, progress=lambda m: None)
     assert not st.failed and st.chunks >= 5
     hit = store.search("ACT_WorkOrder_Release", k=1)[0]
     assert hit.metadata["item"] == "Production.ACT_WorkOrder_Release"
+
+
+# ----------------------------------------------------------------- MCP tools
+
+
+def test_mcp_tools(env):
+    from mxrag import mcp_server
+
+    s, store = env
+    ingest(s, store, progress=lambda m: None)
+    mcp_server._state.update(settings=s, store=store)
+    try:
+        out = mcp_server.search_mendix_knowledge("ACT_WorkOrder_Release", top_k=3)
+        assert out.startswith("[1] module: Production")
+        assert "Inventory" in mcp_server.list_modules()
+        full = mcp_server.get_element("Production/work_orders.md")
+        assert "### Process flow" in full and "### Statuses" in full
+        assert "Did you mean" in mcp_server.get_element("Production/work_order.md")
+        assert "Quality/inspections.md" in mcp_server.list_elements("quality")
+        assert "added" in mcp_server.reindex_knowledge() or "unchanged" in mcp_server.reindex_knowledge()
+    finally:
+        mcp_server._state.clear()

@@ -50,12 +50,16 @@ def _fingerprint(path: Path) -> str:
 
 
 def _load_manifest(p: Path) -> dict:
+    """{"embedder": "<label>", "files": {rel_path: {...}}}"""
     if p.exists():
         try:
-            return json.loads(p.read_text(encoding="utf-8"))
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if "files" in data:
+                return data
+            return {"embedder": None, "files": data}  # pre-0.2 format
         except json.JSONDecodeError:
             pass
-    return {}
+    return {"embedder": None, "files": {}}
 
 
 def ingest(settings, store, force: bool = False, progress=print) -> IngestStats:
@@ -65,11 +69,18 @@ def ingest(settings, store, force: bool = False, progress=print) -> IngestStats:
         root.mkdir(parents=True)
     settings.data_dir.mkdir(parents=True, exist_ok=True)
 
+    from .embeddings import embedder_label
+
+    label = embedder_label(settings)
+    saved = _load_manifest(settings.manifest_path)
+    if saved["embedder"] not in (None, label) and not force:
+        progress(f"Embedding model changed ({saved['embedder']} -> {label}); rebuilding the index.")
+        force = True
     if force:
         store.reset()
         manifest: dict = {}
     else:
-        manifest = _load_manifest(settings.manifest_path)
+        manifest = saved["files"]
         if manifest and store.count() == 0:  # index was deleted but manifest kept
             manifest = {}
 
@@ -104,7 +115,8 @@ def ingest(settings, store, force: bool = False, progress=print) -> IngestStats:
         manifest.pop(rel)
         stats.removed.append(rel)
 
-    settings.manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    settings.manifest_path.write_text(
+        json.dumps({"embedder": label, "files": manifest}, indent=2), encoding="utf-8")
     store.invalidate()
     stats.seconds = time.perf_counter() - t0
     return stats

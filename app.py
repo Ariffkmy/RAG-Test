@@ -7,7 +7,7 @@ import time
 import streamlit as st
 
 from mxrag.config import load_settings
-from mxrag.embeddings import make_embedder
+from mxrag.embeddings import embedder_label, make_embedder
 from mxrag.ingest import ingest
 from mxrag.llm import OllamaLLM, check_ollama
 from mxrag.rag import RAGPipeline, format_source
@@ -33,7 +33,7 @@ with st.sidebar:
     st.header("🏭 Mendix Knowledge Bot")
     ok, msg, _ = check_ollama(settings)
     (st.success if ok and msg == "OK" else st.error)(f"Ollama: {msg}")
-    st.caption(f"Chat: `{settings.llm_model}` · Embeddings: `{settings.embed_model}`")
+    st.caption(f"Chat: `{settings.llm_model}` · Embeddings: `{embedder_label(settings)}`")
     st.metric("Indexed chunks", store.count())
 
     modules = ["All modules"] + store.modules()

@@ -7,12 +7,21 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# Project root (folder containing app.py). Relative paths in .env / defaults are resolved
+# against it, so the MCP server works no matter which folder Claude starts it from.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
 try:
     from dotenv import load_dotenv
 
-    load_dotenv()
+    load_dotenv(PROJECT_ROOT / ".env")
 except ImportError:  # python-dotenv is optional
     pass
+
+
+def _project_path(value: str) -> Path:
+    p = Path(value).expanduser()
+    return p if p.is_absolute() else (PROJECT_ROOT / p)
 
 
 def _env(name: str, default: str) -> str:
@@ -30,11 +39,16 @@ def _env_list(name: str, default: str = "") -> list[str]:
 @dataclass
 class Settings:
     # Where your Mendix documentation / exports live, and where the index is stored.
-    knowledge_dir: Path = field(default_factory=lambda: Path(_env("MXRAG_KNOWLEDGE_DIR", "knowledge")))
-    data_dir: Path = field(default_factory=lambda: Path(_env("MXRAG_DATA_DIR", "data")))
+    knowledge_dir: Path = field(default_factory=lambda: _project_path(_env("MXRAG_KNOWLEDGE_DIR", "knowledge")))
+    data_dir: Path = field(default_factory=lambda: _project_path(_env("MXRAG_DATA_DIR", "data")))
     collection: str = field(default_factory=lambda: _env("MXRAG_COLLECTION", "mendix_knowledge"))
 
-    # Local Ollama server (https://ollama.com) – nothing leaves your laptop.
+    # Embeddings: "fastembed" (default – small ONNX model, runs on CPU, no extra app needed)
+    # or "ollama" (uses MXRAG_EMBED_MODEL served by a local Ollama).
+    embed_backend: str = field(default_factory=lambda: _env("MXRAG_EMBED_BACKEND", "fastembed").lower())
+    fastembed_model: str = field(default_factory=lambda: _env("MXRAG_FASTEMBED_MODEL", "BAAI/bge-small-en-v1.5"))
+
+    # Optional local Ollama server (only for the Streamlit/terminal chat or embed_backend=ollama).
     ollama_url: str = field(default_factory=lambda: _env("OLLAMA_URL", "http://localhost:11434").rstrip("/"))
     llm_model: str = field(default_factory=lambda: _env("MXRAG_LLM_MODEL", "llama3.1:8b"))
     embed_model: str = field(default_factory=lambda: _env("MXRAG_EMBED_MODEL", "nomic-embed-text"))
@@ -67,6 +81,10 @@ class Settings:
         return self.data_dir / "chroma"
 
     @property
+    def models_dir(self) -> Path:
+        return self.data_dir / "models"
+
+    @property
     def manifest_path(self) -> Path:
         return self.data_dir / "manifest.json"
 
@@ -75,5 +93,6 @@ def load_settings(**overrides) -> Settings:
     s = Settings()
     for k, v in overrides.items():
         if v is not None:
-            setattr(s, k, Path(v) if k in {"knowledge_dir", "data_dir"} else v)
+            # CLI paths are relative to the current folder, like any command-line tool.
+            setattr(s, k, Path(v).expanduser().resolve() if k in {"knowledge_dir", "data_dir"} else v)
     return s

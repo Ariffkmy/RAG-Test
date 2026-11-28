@@ -7,10 +7,11 @@ source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
 [ -f .env ] || cp .env.example .env
-if command -v ollama >/dev/null; then
-  ollama pull "${MXRAG_LLM_MODEL:-llama3.1:8b}"
-  ollama pull "${MXRAG_EMBED_MODEL:-nomic-embed-text}"
-else
-  echo "Ollama not found – install it from https://ollama.com/download and re-run this script."
-fi
-echo "Done. Put your docs in ./knowledge, then: source .venv/bin/activate && python -m mxrag ingest && streamlit run app.py"
+echo
+echo "Checking setup (downloads the ~70 MB embedding model once)..."
+python -m mxrag doctor || true
+echo
+python -m mxrag mcp-config
+echo
+echo "Next: put your Mendix docs / .mpr in ./knowledge, run 'python -m mxrag ingest',"
+echo "then 'python -m mxrag mcp-config --install' and restart the Claude desktop app."
