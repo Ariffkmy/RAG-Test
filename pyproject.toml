@@ -1,0 +1,9 @@
+[project]
+name = "mxrag"
+version = "0.1.0"
+description = "Local RAG chatbot for a Mendix application"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

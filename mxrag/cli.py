@@ -1,0 +1,167 @@
+"""Command line interface.
+
+    python -m mxrag doctor              # check Ollama + models
+    python -m mxrag ingest [--force]    # index ./knowledge
+    python -m mxrag search "query"      # retrieval only (shows timings)
+    python -m mxrag ask "question"      # one-shot answer
+    python -m mxrag chat                # interactive chat in the terminal
+    python -m mxrag stats
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+import time
+
+from .config import load_settings
+from .rag import RAGPipeline, format_source
+
+
+def _components(settings):
+    from .embeddings import make_embedder
+    from .llm import OllamaLLM
+    from .store import HybridStore
+
+    store = HybridStore(settings, make_embedder(settings))
+    return store, OllamaLLM(settings)
+
+
+def cmd_doctor(settings, args) -> int:
+    from .llm import check_ollama
+
+    ok, msg, models = check_ollama(settings)
+    print(f"Ollama URL     : {settings.ollama_url}")
+    print(f"Chat model     : {settings.llm_model}")
+    print(f"Embedding model: {settings.embed_model}")
+    print(f"Knowledge dir  : {settings.knowledge_dir.resolve()}")
+    print(f"Index dir      : {settings.chroma_dir.resolve()}")
+    print(f"Installed      : {', '.join(models) or '-'}")
+    print(f"Status         : {msg}")
+    return 0 if ok and msg == "OK" else 1
+
+
+def cmd_ingest(settings, args) -> int:
+    from .ingest import ingest
+
+    store, _ = _components(settings)
+    stats = ingest(settings, store, force=args.force)
+    print(stats.summary())
+    print(f"Index now holds {store.count()} chunks across modules: {', '.join(store.modules()) or '-'}")
+    return 1 if stats.failed else 0
+
+
+def cmd_stats(settings, args) -> int:
+    store, _ = _components(settings)
+    print(f"Chunks : {store.count()}")
+    print(f"Modules: {', '.join(store.modules()) or '-'}")
+    return 0
+
+
+def cmd_search(settings, args) -> int:
+    store, _ = _components(settings)
+    store.warmup()
+    t = time.perf_counter()
+    hits = store.search(args.query, args.k or settings.top_k, module=args.module)
+    ms = (time.perf_counter() - t) * 1000
+    for i, h in enumerate(hits, 1):
+        print(f"\n[{i}] score={h.score:.4f} vec={h.vector_rank} kw={h.keyword_rank} "
+              f"module={h.metadata.get('module')} | {format_source(h)}")
+        print("    " + h.text[:300].replace("\n", "\n    "))
+    print(f"\n{len(hits)} hits in {ms:.0f} ms")
+    return 0
+
+
+def _print_answer(rag: RAGPipeline, question: str, history: list[dict], module: str | None) -> str:
+    r, stream = rag.answer_stream(question, history, module)
+    if r.query != question:
+        print(f"(searching for: {r.query})")
+    out = []
+    for piece in stream:
+        out.append(piece)
+        print(piece, end="", flush=True)
+    print("\n\nSources:")
+    for i, h in enumerate(r.hits, 1):
+        print(f"  [{i}] {format_source(h)}")
+    return "".join(out)
+
+
+def cmd_ask(settings, args) -> int:
+    store, llm = _components(settings)
+    _print_answer(RAGPipeline(settings, store, llm), args.question, [], args.module)
+    return 0
+
+
+def cmd_chat(settings, args) -> int:
+    store, llm = _components(settings)
+    rag = RAGPipeline(settings, store, llm)
+    store.warmup()
+    llm.warmup()
+    history: list[dict] = []
+    module = args.module
+    print("Mendix knowledge chat. Commands: /module <name|all>, /reset, /quit\n")
+    while True:
+        try:
+            q = input("you> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if not q:
+            continue
+        if q in {"/quit", "/exit"}:
+            return 0
+        if q == "/reset":
+            history.clear()
+            print("History cleared.")
+            continue
+        if q.startswith("/module"):
+            name = q.split(maxsplit=1)[1] if len(q.split()) > 1 else "all"
+            module = None if name.lower() == "all" else name
+            print(f"Module filter: {module or 'all modules'}")
+            continue
+        print("bot> ", end="")
+        answer = _print_answer(rag, q, history, module)
+        history += [{"role": "user", "content": q}, {"role": "assistant", "content": answer}]
+        print()
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="mxrag", description="Local RAG chatbot for your Mendix application")
+    p.add_argument("--knowledge-dir", help="folder with your documentation (default: ./knowledge)")
+    p.add_argument("--data-dir", help="folder for the local index (default: ./data)")
+    p.add_argument("-v", "--verbose", action="store_true")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("doctor", help="check Ollama and models")
+    s = sub.add_parser("ingest", help="index (or re-index changed) files")
+    s.add_argument("--force", action="store_true", help="rebuild the whole index")
+    sub.add_parser("stats", help="show index statistics")
+    s = sub.add_parser("search", help="retrieval only")
+    s.add_argument("query")
+    s.add_argument("-k", type=int)
+    s.add_argument("-m", "--module")
+    s = sub.add_parser("ask", help="ask one question")
+    s.add_argument("question")
+    s.add_argument("-m", "--module")
+    s = sub.add_parser("chat", help="interactive terminal chat")
+    s.add_argument("-m", "--module")
+
+    args = p.parse_args(argv)
+    logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(levelname)s %(message)s")
+    settings = load_settings(knowledge_dir=args.knowledge_dir, data_dir=args.data_dir)
+    handler = {"doctor": cmd_doctor, "ingest": cmd_ingest, "stats": cmd_stats,
+               "search": cmd_search, "ask": cmd_ask, "chat": cmd_chat}[args.cmd]
+    try:
+        return handler(settings, args)
+    except Exception as e:
+        import requests
+
+        if isinstance(e, requests.ConnectionError):
+            print(f"Cannot reach Ollama at {settings.ollama_url}. Start it with `ollama serve`.", file=sys.stderr)
+            return 2
+        raise
+
+
+if __name__ == "__main__":
+    sys.exit(main())

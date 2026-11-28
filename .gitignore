@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+# Local vector index
+data/
+# Your private Mendix knowledge stays on your laptop – never committed
+knowledge/*
+!knowledge/.gitkeep
