@@ -16,6 +16,8 @@ back only the few passages that match.
  loaders → heading-aware chunks → fastembed (CPU) → ChromaDB on disk + BM25 keyword index
                                                         ▲
                                     hybrid search (vector + keyword + exact element name)
+                                                        │  top 30 candidates
+                                    cross-encoder reranker (CPU) → best top-k
                                                         │
                        MCP server (mendix_mcp.py, stdio) ◄──── Claude desktop app / Claude Code
                                                                 (your subscription: reasoning + answer)
@@ -36,8 +38,9 @@ You need **Python 3.10+** and the **Claude desktop app** (or Claude Code).
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 ```
 
-The script creates `.venv`, installs the requirements, downloads the small embedding model
-once (~70 MB, `BAAI/bge-small-en-v1.5`, kept in `data/models`), and prints your Claude config.
+The script creates `.venv`, installs the requirements, downloads two small local models once
+(embeddings, ~70 MB, `BAAI/bge-small-en-v1.5`, and the reranker, ~120 MB,
+`Xenova/ms-marco-MiniLM-L-12-v2`; both are kept in `data/models`), and prints your Claude config.
 
 Activate the environment in every new terminal: `source .venv/bin/activate`
 (Windows: `.\.venv\Scripts\activate`).
@@ -75,6 +78,7 @@ Build the index (re-run whenever files change; only changed files are re-process
 ```bash
 python -m mxrag ingest
 python -m mxrag search "ACT_WorkOrder_Release"     # check what comes back, with timings
+python -m mxrag search "what happens on material shortage" --no-rerank   # compare without the reranker
 ```
 
 To try it first with the sample docs: `cp -r examples/knowledge/* knowledge/` and run `python -m mxrag ingest`.
@@ -141,6 +145,8 @@ against the project folder.
 | `MXRAG_FASTEMBED_MODEL` | `BAAI/bge-small-en-v1.5` | Use `intfloat/multilingual-e5-large` for mixed-language docs. The index rebuilds automatically on the next ingest. |
 | `MXRAG_TOP_K` | `6` | Default passages per search |
 | `MXRAG_BM25_WEIGHT` | `1.0` | `0` = pure vector search |
+| `MXRAG_RERANK` | `true` | Cross-encoder re-scores the top `MXRAG_RERANK_CANDIDATES` (30) results. Adds ~0.1–0.4 s per search on CPU. |
+| `MXRAG_RERANK_MODEL` | `Xenova/ms-marco-MiniLM-L-12-v2` | `Xenova/ms-marco-MiniLM-L-6-v2` is faster. Use `BAAI/bge-reranker-v2-m3-int8` (570 MB) for mixed-language docs. |
 | `MXRAG_MPR_INCLUDE_MARKETPLACE` | `false` | Also index Marketplace modules |
 | `MXRAG_MPR_SKIP_MODULES` | `System` | Comma-separated |
 
@@ -149,8 +155,9 @@ against the project folder.
 - **Tools don't show up in Claude:** run `python -m mxrag doctor`, check that the paths in the
   config exist, and fully quit and reopen the Claude app (on Windows, also from the system tray).
   Claude app logs: macOS `~/Library/Logs/Claude/mcp*.log`, Windows `%APPDATA%\Claude\logs\`.
-- **First search is slow or times out:** the embedding model wasn't downloaded yet. Run
-  `python -m mxrag ingest` (or `doctor`) once from a terminal.
+- **First search is slow or times out:** the models weren't downloaded yet. Run
+  `python -m mxrag ingest` (or `doctor`) once from a terminal. If the reranker can't load,
+  search still works and just skips reranking (a warning appears in the Claude MCP log).
 - **Claude answers without searching:** ask it to "use the mendix-knowledge tools", or use the
   Project tip above.
 
@@ -178,6 +185,7 @@ mxrag/
   mendix_mpr.py      Mendix .mpr model extractor
   chunking.py        heading-aware chunking with module/section breadcrumbs
   embeddings.py      fastembed (default) / Ollama embeddings
+  rerank.py          cross-encoder reranker (fastembed)
   store.py           ChromaDB + BM25 hybrid search
   ingest.py          incremental indexing
   cli.py             doctor / ingest / search / mcp / mcp-config / ask / chat / stats

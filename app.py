@@ -10,6 +10,7 @@ from mxrag.config import load_settings
 from mxrag.embeddings import embedder_label, make_embedder
 from mxrag.ingest import ingest
 from mxrag.llm import OllamaLLM, check_ollama
+from mxrag.rerank import make_reranker
 from mxrag.rag import RAGPipeline, format_source
 from mxrag.store import HybridStore
 
@@ -19,7 +20,7 @@ st.set_page_config(page_title="Mendix Knowledge Bot", page_icon="🏭", layout="
 @st.cache_resource
 def get_components():
     settings = load_settings()
-    store = HybridStore(settings, make_embedder(settings))
+    store = HybridStore(settings, make_embedder(settings), make_reranker(settings))
     llm = OllamaLLM(settings)
     store.warmup()
     llm.warmup()

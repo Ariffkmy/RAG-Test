@@ -28,6 +28,7 @@ class Hit:
     score: float
     vector_rank: int | None = None
     keyword_rank: int | None = None
+    rerank_score: float | None = None
 
 
 def tokenize(text: str) -> list[str]:
@@ -61,9 +62,10 @@ def _clean_meta(md: dict) -> dict:
 
 
 class HybridStore:
-    def __init__(self, settings, embedder):
+    def __init__(self, settings, embedder, reranker=None):
         self.settings = settings
         self.embedder = embedder
+        self.reranker = reranker  # optional cross-encoder, see rerank.py
         settings.chroma_dir.mkdir(parents=True, exist_ok=True)
         self.client = chromadb.PersistentClient(
             path=str(settings.chroma_dir), settings=ChromaSettings(anonymized_telemetry=False))
@@ -180,8 +182,8 @@ class HybridStore:
                     out.append((self._bm25_ids[i], self._bm25_docs[i], self._bm25_meta[i]))
         return out
 
-    def search(self, query: str, k: int = 6, module: str | None = None) -> list[Hit]:
-        pool = max(k * 4, 20)
+    def search(self, query: str, k: int = 6, module: str | None = None, rerank: bool = True) -> list[Hit]:
+        pool = max(k * 4, 20, self.settings.rerank_candidates if self.reranker and rerank else 0)
         hits: dict[str, Hit] = {}
         # An exact element-name match is the strongest possible signal: pin it on top.
         for cid, doc, md in self._exact_items(query, module):
@@ -203,4 +205,26 @@ class HybridStore:
                     hits[cid].keyword_rank = rank + 1
                 else:
                     hits[cid] = Hit(cid, doc, md, s, keyword_rank=rank + 1)
-        return sorted(hits.values(), key=lambda h: h.score, reverse=True)[:k]
+        fused = sorted(hits.values(), key=lambda h: h.score, reverse=True)
+        if not (rerank and self.reranker) or len(fused) <= 1:
+            return fused[:k]
+        return self._rerank(query, fused, k)
+
+    def _rerank(self, query: str, fused: list[Hit], k: int) -> list[Hit]:
+        """Re-order the top candidates with the cross-encoder. Exact element-name matches
+        stay pinned on top – the user asked about that element by name."""
+        pinned = [h for h in fused if h.score >= 1.0]
+        cands = [h for h in fused if h.score < 1.0][: self.settings.rerank_candidates]
+        if not cands:
+            return pinned[:k]
+        try:
+            scores = self.reranker.score(query, [h.text for h in cands])
+        except Exception as e:  # never let reranking break search
+            import logging
+
+            logging.getLogger(__name__).warning("Reranking failed, using hybrid order: %s", e)
+            return fused[:k]
+        for h, sc in zip(cands, scores):
+            h.rerank_score = sc
+        cands.sort(key=lambda h: h.rerank_score, reverse=True)
+        return (pinned + cands)[:k]

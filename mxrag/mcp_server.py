@@ -62,11 +62,12 @@ def _store():
     with _init_lock:
         if "store" not in _state:
             from .embeddings import make_embedder
+            from .rerank import make_reranker
             from .store import HybridStore
 
             settings = load_settings()
             _state["settings"] = settings
-            _state["store"] = HybridStore(settings, make_embedder(settings))
+            _state["store"] = HybridStore(settings, make_embedder(settings), make_reranker(settings))
             _state["store"].warmup()
         return _state["store"]
 

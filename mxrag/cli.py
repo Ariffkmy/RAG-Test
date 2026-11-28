@@ -19,12 +19,13 @@ from .config import load_settings
 from .rag import RAGPipeline, format_source
 
 
-def _components(settings):
+def _components(settings, rerank: bool = False):
     from .embeddings import make_embedder
     from .llm import OllamaLLM
+    from .rerank import make_reranker
     from .store import HybridStore
 
-    store = HybridStore(settings, make_embedder(settings))
+    store = HybridStore(settings, make_embedder(settings), make_reranker(settings) if rerank else None)
     return store, OllamaLLM(settings)
 
 
@@ -43,6 +44,18 @@ def cmd_doctor(settings, args) -> int:
     except Exception as e:
         print(f"  -> FAILED: {e}")
         rc = 1
+    if settings.rerank:
+        print(f"Reranker       : {settings.rerank_model}")
+        try:
+            from .rerank import FastEmbedReranker
+
+            t = time.perf_counter()
+            FastEmbedReranker(settings).score("test", ["test passage"])
+            print(f"  -> OK ({time.perf_counter() - t:.1f}s incl. model load)")
+        except Exception as e:
+            print(f"  -> FAILED (search still works, without reranking): {e}")
+    else:
+        print("Reranker       : disabled (MXRAG_RERANK=false)")
     ok, msg, _ = check_ollama(settings)
     need = settings.embed_backend == "ollama"
     print(f"Ollama         : {msg}" + ("" if need else "  (optional – only for `chat`/`ask`/Streamlit UI)"))
@@ -120,6 +133,10 @@ def cmd_ingest(settings, args) -> int:
     stats = ingest(settings, store, force=args.force)
     print(stats.summary())
     print(f"Index now holds {store.count()} chunks across modules: {', '.join(store.modules()) or '-'}")
+    if settings.rerank:  # download/cache the reranker now, not during Claude's first search
+        from .rerank import make_reranker
+
+        print("Reranker ready." if make_reranker(settings) else "Reranker unavailable – search will skip reranking.")
     return 1 if stats.failed else 0
 
 
@@ -131,16 +148,19 @@ def cmd_stats(settings, args) -> int:
 
 
 def cmd_search(settings, args) -> int:
-    store, _ = _components(settings)
+    store, _ = _components(settings, rerank=not args.no_rerank)
     store.warmup()
+    if store.reranker:  # load the model before timing
+        store.reranker.score("warm up", ["warm up"])
     t = time.perf_counter()
     hits = store.search(args.query, args.k or settings.top_k, module=args.module)
     ms = (time.perf_counter() - t) * 1000
     for i, h in enumerate(hits, 1):
-        print(f"\n[{i}] score={h.score:.4f} vec={h.vector_rank} kw={h.keyword_rank} "
+        rr = f" rerank={h.rerank_score:.3f}" if h.rerank_score is not None else (" (exact name)" if h.score >= 1 else "")
+        print(f"\n[{i}]{rr} fused={h.score:.4f} vec={h.vector_rank} kw={h.keyword_rank} "
               f"module={h.metadata.get('module')} | {format_source(h)}")
         print("    " + h.text[:300].replace("\n", "\n    "))
-    print(f"\n{len(hits)} hits in {ms:.0f} ms")
+    print(f"\n{len(hits)} hits in {ms:.0f} ms" + (" (with reranking)" if store.reranker else " (no reranking)"))
     return 0
 
 
@@ -159,13 +179,13 @@ def _print_answer(rag: RAGPipeline, question: str, history: list[dict], module: 
 
 
 def cmd_ask(settings, args) -> int:
-    store, llm = _components(settings)
+    store, llm = _components(settings, rerank=True)
     _print_answer(RAGPipeline(settings, store, llm), args.question, [], args.module)
     return 0
 
 
 def cmd_chat(settings, args) -> int:
-    store, llm = _components(settings)
+    store, llm = _components(settings, rerank=True)
     rag = RAGPipeline(settings, store, llm)
     store.warmup()
     llm.warmup()
@@ -216,6 +236,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("query")
     s.add_argument("-k", type=int)
     s.add_argument("-m", "--module")
+    s.add_argument("--no-rerank", action="store_true", help="skip the cross-encoder (compare rankings)")
     s = sub.add_parser("ask", help="ask one question")
     s.add_argument("question")
     s.add_argument("-m", "--module")

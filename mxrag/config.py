@@ -71,6 +71,10 @@ class Settings:
     top_k: int = field(default_factory=lambda: int(_env("MXRAG_TOP_K", "6")))
     # Weight of keyword (BM25) vs. semantic results in the fused ranking. 0 = vector only.
     bm25_weight: float = field(default_factory=lambda: float(_env("MXRAG_BM25_WEIGHT", "1.0")))
+    # Cross-encoder reranking of the top candidates (local, CPU). See rerank.py.
+    rerank: bool = field(default_factory=lambda: _env_bool("MXRAG_RERANK", True))
+    rerank_model: str = field(default_factory=lambda: _env("MXRAG_RERANK_MODEL", "Xenova/ms-marco-MiniLM-L-12-v2"))
+    rerank_candidates: int = field(default_factory=lambda: int(_env("MXRAG_RERANK_CANDIDATES", "30")))
 
     # Mendix .mpr extraction
     mpr_include_marketplace: bool = field(default_factory=lambda: _env_bool("MXRAG_MPR_INCLUDE_MARKETPLACE", False))

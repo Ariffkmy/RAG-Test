@@ -215,3 +215,64 @@ def test_mcp_tools(env):
         assert "added" in mcp_server.reindex_knowledge() or "unchanged" in mcp_server.reindex_knowledge()
     finally:
         mcp_server._state.clear()
+
+
+# ----------------------------------------------------------------- reranking
+
+
+class _KeywordReranker:
+    """Fake cross-encoder: passages mentioning 'FEFO' are the most relevant."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def score(self, query, passages):
+        self.calls += 1
+        return [10.0 if "FEFO" in p else 0.0 for p in passages]
+
+
+def test_rerank_reorders_candidates(env):
+    s, store = env
+    ingest(s, store, progress=lambda m: None)
+    store.reranker = _KeywordReranker()
+    hits = store.search("how are batches picked for a reservation", k=3)
+    assert "FEFO" in hits[0].text and hits[0].rerank_score == 10.0
+    assert store.reranker.calls == 1
+    # disabled per call → no reranker scores
+    assert all(h.rerank_score is None for h in store.search("batches", k=3, rerank=False))
+
+
+def test_rerank_keeps_exact_name_on_top(tmp_path):
+    kdir = tmp_path / "knowledge"
+    kdir.mkdir()
+    _make_mpr(kdir / "App.mpr")
+    (kdir / "notes.md").write_text("# Notes\nFEFO picking rules for ACT_WorkOrder_Release.\n")
+    s = load_settings(knowledge_dir=kdir, data_dir=tmp_path / "data")
+    s.embed_backend = "hash"
+    store = HybridStore(s, HashEmbedder(), reranker=_KeywordReranker())
+    ingest(s, store, progress=lambda m: None)
+    hits = store.search("ACT_WorkOrder_Release", k=4)
+    assert hits[0].metadata.get("item") == "Production.ACT_WorkOrder_Release"  # pinned, not reranked away
+    assert any("FEFO" in h.text for h in hits)
+
+
+def test_rerank_failure_falls_back(env):
+    s, store = env
+    ingest(s, store, progress=lambda m: None)
+
+    class Broken:
+        def score(self, q, p):
+            raise RuntimeError("boom")
+
+    store.reranker = Broken()
+    assert store.search("work order", k=3)
+
+
+def test_make_reranker_disabled_or_unavailable():
+    from mxrag.rerank import make_reranker
+
+    s = load_settings()
+    s.rerank = False
+    assert make_reranker(s) is None
+    s.rerank, s.rerank_model = True, "does-not/exist"
+    assert make_reranker(s) is None  # logs a warning instead of crashing
